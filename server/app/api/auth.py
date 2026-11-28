@@ -1,8 +1,10 @@
 """Channel-specific guardian login; students use a binding code and device identity."""
 import time
+import uuid
 from ipaddress import ip_address
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from sqlalchemy import or_, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
@@ -244,6 +246,15 @@ def student_login(body: StudentLoginIn, db: Session = Depends(get_db)):
     from datetime import datetime, timezone
     from ..services import subscription
 
+    installation_id = body.installation_id or body.device_id
+    if not installation_id:
+        raise HTTPException(422, "installation_id required")
+    # Fail fast instead of racing transfers (including installs without a device row).
+    if db.get_bind().dialect.name == "postgresql" and not db.scalar(text(
+            "SELECT pg_try_advisory_xact_lock(hashtextextended(:installation, 0))"),
+            {"installation": installation_id}):
+        raise HTTPException(409, "设备正在绑定，请稍后重试")
+
     # Lock the family before the code and student rows.  PostgreSQL serializes
     # seat/device changes; SQLite's write transaction still gives the same
     # all-or-nothing result, while the conditional code update below protects
@@ -264,36 +275,43 @@ def student_login(body: StudentLoginIn, db: Session = Depends(get_db)):
     if bind.purpose not in ("new_student", "rebind"):
         raise HTTPException(400, "bind code purpose invalid")
 
-    installation_id = body.installation_id or body.device_id
-    if not installation_id:
-        raise HTTPException(422, "installation_id required")
-    target = (db.query(Student).filter_by(id=bind.target_student_id,
-                                          family_id=bind.family_id)
-              .with_for_update().first() if bind.target_student_id else None)
-    if bind.purpose == "rebind" and (not target or target.family_id != bind.family_id):
+    device = db.query(StudentDevice).filter_by(installation_id=installation_id).first()
+    # Lock both identities in ID order when two devices exchange children.
+    identities = (db.query(Student).filter(or_(
+        Student.installation_id == installation_id,
+        Student.id == bind.target_student_id,
+        Student.id == (device.student_id if device else None),
+    )).order_by(Student.id).populate_existing().with_for_update().all())
+    target = next((s for s in identities if s.id == bind.target_student_id), None)
+    if ((bind.purpose == "rebind" or bind.target_student_id is not None)
+            and (not target or target.family_id != bind.family_id)):
         raise HTTPException(400, "bind code target invalid")
-    if target and target.family_id != bind.family_id:
-        raise HTTPException(400, "bind code target invalid")
-    student = target or (db.query(Student).filter_by(installation_id=installation_id)
-                         .with_for_update().first())
-    if student and student.family_id != bind.family_id:
-        raise HTTPException(409, "installation already belongs to another family")
+    previous = next((s for s in identities if s.installation_id == installation_id), None)
+    student = target or (previous if previous and previous.family_id == bind.family_id else None)
+    if student and not student.active:
+        raise HTTPException(401, "student inactive")
+    if not student and not subscription.can_add_student(bind.family_id, db):
+        raise HTTPException(409, "no student seat available")
+
+    # Transfer only the installation; keep the original child, seat and learning history.
+    if previous and previous is not student:
+        previous.installation_id = None
+        previous.device_id = f"detached-{uuid.uuid4().hex}"
+        previous.token_version = (previous.token_version or 1) + 1
+    if device and (not student or device.student_id != student.id):
+        device.is_current = False
+        device.revoked_at = device.revoked_at or now
+        device.installation_id = f"detached-{uuid.uuid4().hex}"
+        device = None
+    db.flush()  # Release unique installation IDs before assigning them to the new child.
     if not student:
-        # 旧客户端只提供 device_id 时也必须遵守席位上限。
-        if not subscription.can_add_student(bind.family_id, db):
-            raise HTTPException(409, "no student seat available")
         student = Student(family_id=bind.family_id, device_id=installation_id,
                           installation_id=installation_id,
                           nickname=body.nickname or "我的孩子", grade_band="8-12")
         db.add(student)
         db.flush()
-    elif not student.active:
-        raise HTTPException(401, "student inactive")
     # 新设备绑定同一孩子时，吊销旧设备和旧 token；同一 installation 复用当前设备。
-    device = db.query(StudentDevice).filter_by(installation_id=installation_id).first()
     switched = not device or device.student_id != student.id or not device.is_current
-    if device and device.student_id != student.id:
-        raise HTTPException(409, "installation already belongs to another student")
     if switched:
         replaced_count = db.query(StudentDevice).filter_by(
             student_id=student.id, is_current=True).count()

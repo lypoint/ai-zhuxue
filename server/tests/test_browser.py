@@ -260,3 +260,22 @@ def test_expired_session_and_logout_all_revoke_access(web, monkeypatch):
     assert other.get("/browser/parent/session").status_code == 200
     assert client.post("/browser/parent/logout-all", headers=headers).status_code == 200
     assert other.get("/browser/parent/session").status_code == 401
+
+
+def test_browser_session_revoked_when_installation_moves_to_another_family(web):
+    from app.models import Student
+    from app.security import parse_token
+    from tests.conftest import h, make_family
+
+    client, headers = web
+    sid, _ = child_and_session(client, headers)
+    with SessionLocal() as db:
+        installation = db.get(Student, sid).installation_id
+    guardian, token = make_family(client)
+    target_id = int(parse_token(token)['sub'])
+    code = client.post(f'/parent/students/{target_id}/rebind-code', headers=h(guardian)).json()['bind_code']
+    result = client.post('/auth/student/login', json={'bind_code': code, 'installation_id': installation})
+    assert result.status_code == 200, result.text
+    assert client.get('/browser/student/session').status_code == 401
+    assert client.get('/browser/parent/session').status_code == 200
+    assert client.get('/chat/sessions', headers=h(result.json()['token'])).status_code == 200

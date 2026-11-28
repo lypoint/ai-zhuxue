@@ -83,7 +83,7 @@ def test_shutdown_revokes_parent_students_codes_and_future_login(client, review)
         assert disable_review_account(db, credentials['username'])['disabled']
 
 
-def test_student_password_preserves_device_and_rejects_cross_family_installation(client, review):
+def test_student_password_preserves_device_and_can_switch_family(client, review):
     credentials, family_id = review
     installation = uuid.uuid4().hex
     body = {**credentials, 'installation_id': installation}
@@ -94,11 +94,15 @@ def test_student_password_preserves_device_and_rejects_cross_family_installation
         other = create_review_account(db, 'review' + uuid.uuid4().hex[:12], credentials['password'])
         other_username = other.username
         other_family_id = other.family_id
-    assert client.post('/auth/student/password', json={**body, 'username': other_username}).status_code == 409
+    switched = client.post('/auth/student/password', json={**body, 'username': other_username})
+    assert switched.status_code == 200, switched.text
+    assert parse_token(switched.json()['token'])['family_id'] == other_family_id
+    assert client.get('/chat/teachers', headers=h(first['token'])).status_code == 401
+    assert client.get('/chat/teachers', headers=h(switched.json()['token'])).status_code == 200
     with SessionLocal() as db:
         assert db.query(Student).filter_by(family_id=family_id).count() == 1
-        # A failed login must roll back the internally generated code.
-        assert db.query(BindCode).filter_by(family_id=other_family_id).count() == 0
+        assert db.get(Student, first['student_id']).installation_id is None
+        assert db.query(BindCode).filter_by(family_id=other_family_id).one().used_by_student_id == switched.json()['student_id']
 
 
 def test_regular_accounts_and_other_families_unaffected(client, guardian_token, review):
