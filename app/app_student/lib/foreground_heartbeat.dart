@@ -1,17 +1,31 @@
 import 'dart:async';
+import 'dart:collection';
+import 'package:flutter/foundation.dart';
 
-/// 只累计聊天页处于前台的秒数；切到后台时结算不足一分钟的部分。
+/// Only foreground seconds count. A failed local enqueue retains its original timestamp.
 class ForegroundHeartbeat {
-  ForegroundHeartbeat(this.report);
+  ForegroundHeartbeat(
+    this.report, {
+    DateTime Function()? now,
+    bool Function()? isCurrent,
+    this.intervalSeconds = 60,
+  }) : now = now ?? DateTime.now,
+       isCurrent = isCurrent ?? (() => true);
 
-  final void Function(int seconds) report;
+  final Future<void> Function(int seconds, DateTime endedAt) report;
+  final DateTime Function() now;
+  final bool Function() isCurrent;
+  final int intervalSeconds;
+  final _pending = Queue<(int, DateTime)>();
   Timer? _timer;
   int _seconds = 0;
+  bool _sending = false;
 
   void start() {
+    unawaited(_drain());
     _timer ??= Timer.periodic(const Duration(seconds: 1), (_) {
       _seconds++;
-      if (_seconds >= 60) _flush();
+      if (_seconds >= intervalSeconds) _flush();
     });
   }
 
@@ -22,8 +36,27 @@ class ForegroundHeartbeat {
   }
 
   void _flush() {
-    if (_seconds == 0) return;
-    report(_seconds);
-    _seconds = 0;
+    if (_seconds > 0) {
+      _pending.add((_seconds, now().toUtc()));
+      _seconds = 0;
+    }
+    unawaited(_drain());
+  }
+
+  Future<void> _drain() async {
+    if (_sending) return;
+    _sending = true;
+    try {
+      while (_pending.isNotEmpty && isCurrent()) {
+        final (seconds, endedAt) = _pending.first;
+        await report(seconds, endedAt);
+        _pending.removeFirst();
+      }
+    } catch (_) {
+      // This is a local persistence failure; network failures stay in the durable outbox.
+      debugPrint('heartbeat storage_error');
+    } finally {
+      _sending = false;
+    }
   }
 }

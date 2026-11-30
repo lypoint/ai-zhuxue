@@ -6,7 +6,7 @@ from ..services import language, performance
 
 import json
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -21,7 +21,7 @@ from ..models import (AcademicAssessment, AssessmentAudit, Conversation, Family,
                       FenceEvent, FenceFeedback, LLMGroup, Message, Student, StudentGrade,
                       StudentGradeVersion, UsageLog)
 from ..schemas import ChatIn, MessageOut
-from ..services import fence, llm, image_chat, image_jobs, learning_settings
+from ..services import fence, llm, image_chat, image_jobs, learning_settings, heartbeats
 from ..services.teacher_channels import current_channel, channel_teachers, default_teacher, conversation_teacher_profile
 
 router = APIRouter(prefix="/chat", tags=["chat"])
@@ -357,27 +357,37 @@ def _check_policy(student: Student, db: Session, teacher_id: int | None = None,
     return quota_pending
 
 
-@router.post("/heartbeat")
-def heartbeat(body: dict, student: Student = Depends(current_student), db: Session = Depends(get_db)):
-    """端侧活跃心跳：学生端在聊天页每 60 秒上报一次（seconds=距上次心跳的活跃秒数）。
+@router.get("/heartbeat/protocol")
+def heartbeat_protocol(student: Student = Depends(current_student)):
+    return {"version": 2, "replay_days": 7}
 
-    防刷约束：单次上报 ≤120 秒；当日累计最多 480 分钟。
-    """
-    from ..models import ActiveTime
-    try:
-        seconds = int(body.get("seconds", 0))
-    except (TypeError, ValueError):
-        raise HTTPException(422, "seconds 必须为整数")
-    if seconds <= 0 or seconds > 120:
-        raise HTTPException(422, "seconds 须在 1-120 之间")
-    day = _local_day(student.id, db)
-    row = db.query(ActiveTime).filter_by(student_id=student.id, day=day).first()
-    if not row:
-        row = ActiveTime(student_id=student.id, day=day, seconds=0)
-        db.add(row)
-    row.seconds = min(row.seconds + seconds, 480 * 60)
-    db.commit()
-    return {"ok": True, "day": day, "total_seconds": row.seconds}
+
+@router.post("/heartbeat/reports")
+@router.post("/heartbeat")
+def heartbeat(body: heartbeats.HeartbeatIn, request: Request,
+              student: Student = Depends(current_student), db: Session = Depends(get_db),
+              channel: Annotated[str, Depends(current_channel)] = "wechat"):
+    if request.url.path.endswith("/reports") and body.report_id is None:
+        raise HTTPException(422, "可靠心跳必须包含report_id和ended_at")
+    context = request.state.heartbeat_log
+    context.update(student_id=student.id, device_id=db.info["student_device_id"],
+                   channel=channel, seconds=body.seconds,
+                   report_id=str(body.report_id) if body.report_id else None)
+    result = heartbeats.accept(db, student, body, legacy_day=_local_day(student.id, db))
+    context.update(duplicate=result["duplicate"], credited=result["credited"])
+    return result
+
+
+@router.post("/heartbeat/diagnostics")
+def heartbeat_diagnostics(body: heartbeats.DiagnosticsIn, request: Request,
+                          student: Student = Depends(current_student), db: Session = Depends(get_db),
+                          channel: Annotated[str, Depends(current_channel)] = "wechat"):
+    request.state.heartbeat_log.update(student_id=student.id, device_id=db.info["student_device_id"], channel=channel)
+    for event in body.events:
+        heartbeats.log.info(json.dumps({"event": "heartbeat_client", "student_id": student.id,
+            "device_id": db.info["student_device_id"], "channel": channel,
+            **event.model_dump(mode="json", exclude={"event"}), "client_event": event.event}, ensure_ascii=False))
+    return {"ok": True}
 
 
 async def _output_check(content: str, student: Student, conversation_id: int,

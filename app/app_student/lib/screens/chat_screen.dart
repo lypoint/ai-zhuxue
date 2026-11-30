@@ -212,20 +212,35 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   String _teacherAvatarUrl = '';
   String _search = '';
   bool _videoOpen = false;
-  late final _heartbeat = ForegroundHeartbeat((seconds) {
-    unawaited(Api.I.heartbeat(seconds).then<void>((_) {}, onError: (_) {}));
-  });
+  late final _heartbeatOwner = Api.I.heartbeatOwner;
+  late final _heartbeat = ForegroundHeartbeat(
+    (seconds, endedAt) => Api.I.heartbeat(seconds, endedAt: endedAt),
+    isCurrent: () => Api.I.heartbeatOwner == _heartbeatOwner,
+  );
+
+  void _heartbeatState(String event) {
+    if (Api.I.heartbeatOwner != _heartbeatOwner) return;
+    unawaited(
+      Api.I.heartbeatDiagnostic(event).catchError((Object _) {
+        debugPrint('heartbeat storage_error');
+      }),
+    );
+  }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      if (!_videoOpen) _heartbeat.start();
+      if (!_videoOpen) {
+        _heartbeat.start();
+        _heartbeatState('start');
+      }
       _loadRestStatus();
     } else {
       unawaited(_saveDraft());
       ++_restRevision;
       _restTimer?.cancel();
       _heartbeat.stop();
+      _heartbeatState('stop');
     }
   }
 
@@ -263,6 +278,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     if (WidgetsBinding.instance.lifecycleState == null ||
         WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
       _heartbeat.start();
+      _heartbeatState('start');
     }
   }
 
@@ -1631,15 +1647,18 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     Navigator.of(context).pop();
     _videoOpen = true;
     _heartbeat.stop();
+    _heartbeatState('stop');
     try {
-      await Navigator.of(context).push<void>(
-        MaterialPageRoute(builder: (_) => const VideosScreen()),
-      );
+      await Navigator.of(
+        context,
+      ).push<void>(MaterialPageRoute(builder: (_) => const VideosScreen()));
     } finally {
       _videoOpen = false;
       if (mounted) {
-        if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+        if (WidgetsBinding.instance.lifecycleState ==
+            AppLifecycleState.resumed) {
           _heartbeat.start();
+          _heartbeatState('start');
         }
         _loadRestStatus();
       }

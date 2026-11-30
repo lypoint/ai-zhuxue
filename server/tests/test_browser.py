@@ -279,3 +279,13 @@ def test_browser_session_revoked_when_installation_moves_to_another_family(web):
     assert client.get('/browser/student/session').status_code == 401
     assert client.get('/browser/parent/session').status_code == 200
     assert client.get('/chat/sessions', headers=h(result.json()['token'])).status_code == 200
+
+
+def test_browser_cannot_bypass_server_elapsed_time_with_native_receipts(web):
+    client, headers = web
+    _, student_headers = child_and_session(client, headers)
+    for suffix in ("", "/reports", "/diagnostics"):
+        response = client.post("/browser/student/api/chat/heartbeat" + suffix,
+            headers=student_headers, json={"seconds": 120})
+        assert response.status_code == 403
+    assert client.get("/browser/student/api/chat/heartbeat/protocol").status_code == 403

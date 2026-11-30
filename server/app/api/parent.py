@@ -413,7 +413,8 @@ def delete_student(student_id: int, purge: bool = False,
     if purge:
         from ..models import WebSession
         db.query(WebSession).filter_by(role="student", subject_id=student.id).delete(synchronize_session=False)
-        from ..models import ActiveTime, Favorite, UsageLog
+        from ..models import ActiveTime, Favorite, UsageLog, HeartbeatReport
+        db.query(HeartbeatReport).filter_by(student_id=student.id).delete(synchronize_session=False)
         from ..models import LearningFeedback, LearningFeedbackEvent, LearningDayReward, RewardAgreement, RewardRedemption
         from ..services.media import detach_student
         detach_student(db, student.id)

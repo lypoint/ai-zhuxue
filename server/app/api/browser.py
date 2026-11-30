@@ -271,7 +271,7 @@ class BrowserMiddleware:
                 allowed = True
             if path.startswith("/media/"):
                 allowed = False
-            if path == "/chat/heartbeat":
+            if path == "/chat/heartbeat" or path.startswith("/chat/heartbeat/"):
                 allowed = False
             if not allowed or path.startswith(("/parent/subscription/pay", "/parent/subscription/seats")):
                 return await reject(403, "This API is unavailable in this Web space.")

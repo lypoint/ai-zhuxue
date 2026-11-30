@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../foreground_heartbeat.dart';
 import 'package:app_core/app_core.dart';
 import 'package:flutter/material.dart';
 import 'package:webview_flutter/webview_flutter.dart';
@@ -164,7 +165,22 @@ class _VideoPlayerState extends State<_VideoPlayer>
     with WidgetsBindingObserver {
   late final WebViewController _controller;
   Timer? _timer;
-  DateTime _since = DateTime.now();
+  late final _heartbeatOwner = Api.I.heartbeatOwner;
+  late final _heartbeat = ForegroundHeartbeat(
+    (seconds, endedAt) =>
+        Api.I.heartbeat(seconds, endedAt: endedAt, source: 'video'),
+    intervalSeconds: 15,
+    isCurrent: () => Api.I.heartbeatOwner == _heartbeatOwner,
+  );
+  void _diagnostic(String event) {
+    if (Api.I.heartbeatOwner != _heartbeatOwner) return;
+    unawaited(
+      Api.I.heartbeatDiagnostic(event, source: 'video').catchError((Object _) {
+        debugPrint('heartbeat storage_error');
+      }),
+    );
+  }
+
   bool _checking = false;
   bool _stopped = false;
   String? _error;
@@ -191,6 +207,8 @@ class _VideoPlayerState extends State<_VideoPlayer>
         ),
       )
       ..loadRequest(Uri.parse(widget.video['embed_url'] as String));
+    _heartbeat.start();
+    _diagnostic('start');
     _timer = Timer.periodic(const Duration(seconds: 15), (_) => _pulse());
     _pulse();
   }
@@ -199,9 +217,6 @@ class _VideoPlayerState extends State<_VideoPlayer>
     if (_checking || _stopped) return;
     _checking = true;
     try {
-      final seconds = DateTime.now().difference(_since).inSeconds.clamp(0, 120);
-      _since = DateTime.now();
-      if (seconds > 0) await Api.I.heartbeat(seconds);
       final status = await Api.I.chatAvailability();
       if (status['resting'] == true || status['remaining_seconds'] == 0) {
         _stop(tr('视频学习已暂停，请休息后再来'));
@@ -216,6 +231,8 @@ class _VideoPlayerState extends State<_VideoPlayer>
   void _stop(String message) {
     if (!mounted || _stopped) return;
     _stopped = true;
+    _heartbeat.stop();
+    _diagnostic('stop');
     _timer?.cancel();
     unawaited(
       _controller.loadRequest(Uri.parse('about:blank')).catchError((_) {}),
@@ -238,10 +255,8 @@ class _VideoPlayerState extends State<_VideoPlayer>
     unawaited(
       _controller.loadRequest(Uri.parse('about:blank')).catchError((_) {}),
     );
-    final seconds = DateTime.now().difference(_since).inSeconds.clamp(0, 120);
-    if (seconds > 0 && !_stopped) {
-      unawaited(Api.I.heartbeat(seconds).catchError((_) {}));
-    }
+    _heartbeat.stop();
+    if (!_stopped) _diagnostic('stop');
     super.dispose();
   }
 

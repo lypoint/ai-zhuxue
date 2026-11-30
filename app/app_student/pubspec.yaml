@@ -1,7 +1,7 @@
 name: app_student
 description: "AI 助学 · 学生端：受学习围栏约束的 AI 学习聊天。"
 publish_to: 'none'
-version: 1.0.7+8
+version: 1.0.8+9
 
 environment:
   sdk: ^3.8.1

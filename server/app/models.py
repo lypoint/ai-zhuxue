@@ -262,6 +262,18 @@ class ActiveTime(TimestampMixin, Base):
     seconds: Mapped[int] = mapped_column(Integer, default=0)
 
 
+class HeartbeatReport(TimestampMixin, Base):
+    """Acknowledged native time reports; retries must never add time twice."""
+    __tablename__ = "heartbeat_reports"
+    student_id: Mapped[int] = mapped_column(ForeignKey("students.id"), primary_key=True)
+    report_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    device_id: Mapped[int] = mapped_column(Integer)
+    seconds: Mapped[int] = mapped_column(Integer)
+    ended_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    response_json: Mapped[str] = mapped_column(Text)
+    __table_args__ = (Index("ix_heartbeat_report_created", "created_at"),)
+
+
 class Favorite(TimestampMixin, Base):
     """学习沉淀（P2 最小版）：学生收藏的对话消息（含原文，公式可复用）。"""
     __tablename__ = "favorites"

@@ -134,6 +134,14 @@ Base URL：本地开发 `http://localhost:8100`；Android 模拟器内 `http://1
 `{"seconds": 60}`（1–120，学生端聊天页前台每 60s 上报，进入后台时上报剩余秒数）→ `{"ok": true, "day", "total_seconds"}`。
 防刷：单次 ≤120 秒；当日累计最多 480 分钟，超出部分截断。服务端按时长上限（FamilySettings.daily_minutes_cap，0=不限）在 `/chat` 返回 429 文案「今天的学习时间用完了」。
 
+### POST /chat/heartbeat/reports — 可重试的原生活跃心跳
+
+学生鉴权。请求包含 `seconds`（整数1–120）、`report_id`（固定UUID，可使用32位hex）和带时区的UTC `ended_at`。每次重试保持三字段不变。服务端按捕获时刻计算家庭学习日，跨午夜拆分；7天内可以补传，未来超过2分钟的时间拒绝。返回 `ok, report_id, duplicate, day, total_seconds, credited`，其中 `credited` 为各日期实际增加的秒数。
+
+同编号同内容重试返回原回执并设置 `duplicate=true`；改内容或跨设备重用编号返回409，超过补传期限且没有已保存回执返回410，字段/时间错误422，失效设备401。每个学习日最多存储480分钟。旧版 `/chat/heartbeat` 继续接受仅seconds的请求，沿用接收当天口径，不具备幂等补传能力。新客户端只使用独立的reports路径；旧服务404时保留报告，禁止回退旧接口重试。
+
+`GET /chat/heartbeat/protocol` 返回 `version=2, replay_days=7`。`POST /chat/heartbeat/diagnostics` 接收最多20条固定词汇诊断，字段与日志排查见[心跳诊断](telemetry.md#学习时长心跳诊断2026-11-30)。心跳HTTP结果返回 `X-Request-ID`；客户端使用相同报告编号作为 `X-Trace-ID` 便于关联。限流、鉴权失败也记录HTTP结果，不记录原始请求正文、Authorization或查询参数。
+
 ### GET /chat/sessions — 学生端会话列表（student，Codex 风格抽屉数据源）
 → `200 [{conversation_id, title, message_count, pinned, last_time}]`（置顶优先，其余按最近更新倒序，最多 100 条）。
 

@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'language.dart';
 import 'registration_device.dart'
     if (dart.library.io) 'registration_device_io.dart';
 import 'telemetry.dart';
+import 'heartbeat_outbox.dart';
 import 'display_date.dart';
 import 'student_drafts.dart';
 import 'package:flutter/foundation.dart';
@@ -73,12 +75,16 @@ class Api {
   Future<void> loadToken() async {
     final prefs = await SharedPreferences.getInstance();
     _token = prefs.getString(_tokenKey);
+    _resumeHeartbeats();
   }
 
   Future<void> _saveToken(String? t) async {
     _token = t;
     final prefs = await SharedPreferences.getInstance();
     if (t == null) {
+      _timeOutbox?.close();
+      _timeOutbox = null;
+      _timeOwner = null;
       FamilyTime.zone = null;
       await prefs.remove(_tokenKey);
       try {
@@ -88,6 +94,7 @@ class Api {
       }
     } else {
       await prefs.setString(_tokenKey, t);
+      _resumeHeartbeats();
     }
   }
 
@@ -110,6 +117,9 @@ class Api {
   bool get hasToken => _token != null;
   void clearToken() {
     _token = null;
+    _timeOutbox?.close();
+    _timeOutbox = null;
+    _timeOwner = null;
   }
 
   AppEvent? _operation(String method, String path) => switch ('$method $path') {
@@ -148,14 +158,17 @@ class Api {
     String path, {
     Map<String, dynamic>? body,
     http.Client? client,
+    String? traceId,
   }) async {
     _assertValidApiBaseForRelease();
+    final requestToken = _token;
     final uri = Uri.parse('$apiBase$path');
     final headers = {
       'Content-Type': 'application/json',
       'Accept-Language': AppLanguage.I.tag,
       'X-App-Channel': appChannel,
-      if (_token != null) 'Authorization': 'Bearer $_token',
+      if (requestToken != null) 'Authorization': 'Bearer $requestToken',
+      if (traceId != null) 'X-Trace-ID': traceId,
     };
     final request = http.Request(method, uri)..headers.addAll(headers);
     if (body != null) request.body = jsonEncode(body);
@@ -182,7 +195,9 @@ class Api {
           };
     final data = jsonDecode(utf8.decode(resp.bodyBytes));
     if (resp.statusCode >= 400) {
-      if (resp.statusCode == 401 && !path.endsWith('/password')) {
+      if (resp.statusCode == 401 &&
+          _token == requestToken &&
+          !path.endsWith('/password')) {
         _token = null; // 会话已失效，立即清除避免界面误判已登录
         _fireUnauthorized();
       }
@@ -562,8 +577,109 @@ class Api {
   }
 
   /// 端侧活跃心跳（每 60s，聊天页活跃时上报；防刷单次≤120）
-  Future<void> heartbeat(int seconds) =>
-      _send('POST', '/chat/heartbeat', body: {'seconds': seconds});
+  HeartbeatOutbox? _timeOutbox;
+  String? _timeOwner;
+
+  String? get heartbeatOwner {
+    try {
+      final claims =
+          jsonDecode(
+                utf8.decode(
+                  base64Url.decode(base64Url.normalize(_token!.split('.')[1])),
+                ),
+              )
+              as Map;
+      if (claims['role'] != 'student' || claims['device_id'] == null) {
+        return null;
+      }
+      return '$apiBase:$appChannel:${claims['family_id']}:${claims['sub']}:${claims['device_id']}:${claims['ver']}';
+    } catch (_) {
+      return null;
+    }
+  }
+
+  HeartbeatOutbox? _heartbeatQueue() {
+    try {
+      final owner = heartbeatOwner;
+      if (owner == null) return null;
+      if (_timeOwner == owner) return _timeOutbox;
+      _timeOutbox?.close();
+      _timeOwner = owner;
+      Future<void> upload(
+        String path,
+        Map<String, dynamic> body, {
+        String? traceId,
+      }) async {
+        if (heartbeatOwner != owner) {
+          throw StateError('Heartbeat session changed');
+        }
+        try {
+          if (heartbeatOwner != owner) {
+            throw StateError('Heartbeat session changed');
+          }
+          final response = await _requestRaw(
+            'POST',
+            path,
+            body: body,
+            traceId: traceId,
+          );
+          if (response is! Map ||
+              response['ok'] != true ||
+              (path == '/chat/heartbeat/reports' &&
+                  response['report_id']?.toString().replaceAll('-', '') !=
+                      body['report_id'])) {
+            // A malformed response is not proof of a committed receipt.
+            throw HeartbeatUploadFailure(503);
+          }
+        } on ApiException catch (e) {
+          throw HeartbeatUploadFailure(e.status == 404 ? 503 : e.status);
+        }
+      }
+
+      return _timeOutbox = HeartbeatOutbox(
+        owner: owner,
+        isCurrent: () => heartbeatOwner == owner,
+        send: (body) => upload(
+          '/chat/heartbeat/reports',
+          body,
+          traceId: body['report_id'] as String,
+        ),
+        sendDiagnostics: (events) =>
+            upload('/chat/heartbeat/diagnostics', {'events': events}),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  void _resumeHeartbeats() {
+    final queue = _heartbeatQueue();
+    if (queue != null) {
+      unawaited(
+        queue.flush().catchError((Object _) {
+          debugPrint('heartbeat storage_error');
+        }),
+      );
+    }
+  }
+
+  Future<void> heartbeat(
+    int seconds, {
+    DateTime? endedAt,
+    String source = 'chat',
+  }) async {
+    final queue = _heartbeatQueue();
+    if (queue == null) throw StateError('Student session required');
+    await queue.add(seconds, endedAt ?? DateTime.now(), source: source);
+  }
+
+  Future<void> heartbeatDiagnostic(
+    String event, {
+    String source = 'chat',
+  }) async {
+    await _heartbeatQueue()?.diagnostic(event, source: source);
+    _resumeHeartbeats();
+  }
 
   Future<Map<String, dynamic>> searchVideos(String query, {int page = 1}) =>
       _send('GET', '/chat/videos?q=${Uri.encodeQueryComponent(query)}&page=$page');

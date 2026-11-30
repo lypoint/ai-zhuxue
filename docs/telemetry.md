@@ -28,7 +28,7 @@
 
 ## 原生 App
 
-国内学生端 `app_student`、国内家长端 `app_parent_wechat` 保留空实现；共享业务代码只调用 `app_core` 的 `Telemetry`，不依赖 Firebase，亦不包含任何海外合规与跟踪代码。
+国内学生端 `app_student`、国内家长端 `app_parent_wechat` 的 Firebase `Telemetry` 保留空实现。学生学习时长另有下述第一方诊断，直接发送本产品 API，不依赖 Firebase；国内包无需引入海外统计 SDK。
 
 海外渠道引入 `overseas_compliance` 模块提供轻量级 GDPR 动态 Consent 管理与合规弹窗：
 - Google Play 学生端 `app_student_googleplay` 与家长端 `app_parent_googleplay` 引入 `play_telemetry`，接入 Firebase Analytics 与 Crashlytics。遵循 GDPR Privacy by Default 原则，由用户在 GDPR 弹窗中的明确授权动态调用 `analytics.setConsent(analyticsStorageConsentGranted: granted)`。
@@ -77,3 +77,22 @@ Crashlytics Gradle 插件已加入两个 Play 壳。当前构建不启用 Dart o
 2026-10-16 已同步线上七语言隐私政策（https://gker.net/privacy/），说明 Firebase Analytics/Crashlytics 的安装标识、IP 推导粗略位置、应用互动、订阅购买及诊断数据、处理用途、渠道差异和未成年人范围。家长端 Google Play Data Safety 已填完并保存草稿，包含现有业务数据；无广告声明已保存，但审核登录详细信息及目标受众等前置声明尚未完成，因此尚未送审。现有 OAuth 仍为外部测试状态，仅指定测试邮箱可登录，需先提供可供审核员访问的登录方案。学生端尚无 Google Play 应用条目，声明对照已私下留存，创建条目后需按实际发布功能填写。家长端 1.0.2（3）已发布到 Google Play 内部测试轨道；学生端 release 尚缺正式签名配置。正式上线前仍需验证两个 Firebase App 的真实数据到达，并完成商店声明送审。
 
 2026-10-16 后续变更：实名认证表单、核验接口及相关状态字段已移除；家长端 1.0.3（4）已发布到内部测试。线上七语言隐私政策同步移除可选身份核验说明，Data Safety 草稿取消仅用于证件核验的“其他信息”数据类型；昵称、Google 邮箱、用户 ID 等现有业务声明保留。Data Safety 仍需完成审核登录和目标受众前置声明后才能送审。
+
+
+## 学习时长心跳诊断（2026-11-30）
+
+所有原生学生渠道共用第一方时长队列，聊天前台每60秒、视频页前台每15秒结算，切后台时结算不足周期的秒数。待上传段先写入本地 SharedPreferences，再释放计时器内存；每段固定随机 `report_id`、UTC `ended_at` 和1–120秒时长。网络失败、429、5xx保留原报告，空闲时约60秒后重试，新增待上传段或应用恢复也会触发；每轮最多4段，启动恢复未确认报告。补传有效期7天，超期410和永久内容错误409/422移出队列并记录原因。进程突然结束前尚未结算的不足一个周期，或本地存储不可写且进程退出的时长，不能保证恢复。
+
+队列按API地址、渠道、家庭、孩子、设备会话及令牌版本隔离；旧登录失效后不再发送旧队列给其他孩子。正常换绑会产生新的会话归属。服务端 `heartbeat_reports` 保存幂等回执，同一孩子和编号只能计时一次，内容被修改或设备不匹配返回409；按报告的捕获时刻及家庭时区分配学习日，跨午夜拆分，两天均受每日480分钟存储上限约束。新报告提交时清理超过14天的回执，孩子删除时同时清理；家长摘要继续读取 `active_times`，不把重试当天当作学习日。
+
+客户端诊断固定为 `start`、`stop`、`queued`、`send`、`ack`、`retry`、`rejected`、`restored`、`expired`、`storage_error`。本地保留最近100条，损坏的本地队列隔离保留副本并记录storage_error，不阻断后续上报；恢复连接后每批最多20条发送 `/chat/heartbeat/diagnostics`。事件包含时间、请求编号、待上传秒数、聊天/视频来源和HTTP状态，不含聊天文本、手机号或登录令牌。Android复现时可通过ADB查看 `heartbeat` 日志。
+
+服务端日志：
+
+- `heartbeat_http`：涵盖可靠及旧版心跳、诊断接口的HTTP结果，包括401、422、429及500；日志包含请求ID、状态码、耗时，鉴权通过后补充孩子/设备内部ID、渠道、上报秒数、实际计入日期和是否重复。
+- `heartbeat_client`：上传的客户端诊断，具体事件在 `client_event` 字段；在客户端请求ID与服务端回执之间关联。
+- Alembic初始化不再禁用已有Uvicorn及应用logger；访问日志移除查询字符串，避免将搜索文本或媒体临时参数写入日志。
+
+排查顺序：先按孩子内部ID和时间窗检索 `heartbeat_client` / `heartbeat_http`；用 `report_id` 查询 `heartbeat_reports`，再核对 `active_times.day/seconds`。有回执表示已计入，即使客户端未收到确认也不会重复计时；只有queued/send、没有服务端结果时，检查网络、网关或仍在途请求；明确的401/429/5xx则按状态排查。新包无start事件时先核对是否进入计时页面、应用版本与生命周期。旧包没有这些诊断，历史缺失时长不能据此补造。
+
+环境由部署方按实际服务名查询journal，例如 `journalctl -u <API服务> --since '<UTC开始时间>' --until '<UTC结束时间>' -o cat`，筛选 `heartbeat_http` / `heartbeat_client` 和孩子内部ID。业务库可按 `heartbeat_reports.student_id/report_id` 查询 `seconds, ended_at, created_at, response_json`。不通过记录Authorization、绑定码或聊天正文补充诊断。

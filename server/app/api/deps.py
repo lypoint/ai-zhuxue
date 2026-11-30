@@ -68,6 +68,8 @@ def current_student(token: str = Header(alias="Authorization"), db: Session = De
     if not device or device.student_id != student.id or not device.is_current or device.revoked_at:
         raise HTTPException(401, "此孩子已在其他设备重新绑定，请重新绑定")
     device.last_seen_at = __import__("datetime").datetime.now(__import__("datetime").timezone.utc)
+    db.info["student_device_id"] = device.id
+    db.info["student_token_version"] = student.token_version
     db.commit()
     return student
 
