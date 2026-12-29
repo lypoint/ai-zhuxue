@@ -420,3 +420,19 @@ Apple 自动续订仍按权威首次购买时间一次性保留剩余注册试�
 `POST /chat` 与 `POST /chat/stream` 请求体支持 `locale=zh-Hans|zh-Hant|en|ja|ko|de|es`；默认 `zh-Hans` 兼容旧客户端，地区标签如 `zh-CN`、`zh-TW`、`en-US` 会归一。未支持的语种返回 `422`。服务端按该语种设置老师回复的系统指令，输入拒绝及输出安全复核替代话术也使用同一语种。历史内容与教学引用保持原文，切换语种影响后续请求。
 
 客户端同时发送 `Accept-Language`，目前老师回复以请求体 `locale` 为准。界面文案、通知和错误显示的本地化由客户端离线词典负责，响应中的内部状态枚举保持不变。详见 [多语言说明](localization.md)。
+
+---
+
+## 对外运维汇报 `/ops`（只读机器鉴权）
+
+面向定时汇报 Agent 的只读聚合接口，使用独立环境变量 `OPS_REPORT_TOKEN` 鉴权（`Authorization: Bearer <token>`）；未配置时返回 `404`。可叠加 `OPS_ALLOWED_IPS`（逗号分隔 IP/CIDR）限制来源，并接入 `/ops/` 每 IP 每分钟 30 次限流。响应头固定 `Cache-Control: no-store`。
+
+**隐私边界**：仅返回脱敏聚合统计、分布、耗时分位数、健康状态和告警列表；绝不返回聊天正文、手机号、邮箱、昵称、设备 ID、日志原文或 API Key。
+
+### GET /ops/check — 每小时高频巡检
+查询参数：`hours`（`1..24`，默认 `1`）。
+返回：`meta`、`status`（`ok|warning|critical`）、`alerts`、`service_health`（API/DB/后台任务）、`host`（宿主机快照或进程降级）、`http_traffic`（标准化路由模板聚合）、`key_metrics`（正式口径增长/活跃/消息失败率/支付健康/图片队列/安全与待办）、`excluded_accounts`（单独列出审核、停用、测试支付家庭）。
+
+### GET /ops/report — 全量日报
+查询参数：`date`（可选 `YYYY-MM-DD`，按 `TZ_OFFSET_HOURS` 换算自然日）、`hours`（未传 `date` 时生效，`1..168`，默认 `24`）、`include_performance`（默认 `true`）、`include_funnels`（默认 `true`）、`funnel_days`（`1..31`，默认 `7`）。
+返回：包含 `/ops/check` 全部健康/宿主机/HTTP/告警字段，并扩展 `scale_totals`、`growth_and_activity`（含上一同等周期环比）、`subscriptions_and_billing`（按渠道和币种分列）、`llm_and_cost`（全 SQL 聚合）、`safety_and_governance`、`image_pipeline`、`performance_summary`（可选）、`funnels_summary`（可选）及完整 `excluded_accounts`。

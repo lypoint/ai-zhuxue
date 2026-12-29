@@ -16,6 +16,10 @@ class Settings(BaseSettings):
     upload_dir: str = "./uploads"  # CMS 老师头像
     performance_node: str = Field(default="primary", pattern=r"^[a-zA-Z0-9_-]{1,32}$")
     performance_variant: Literal["baseline", "direct"] = "baseline"
+    ops_report_token: str = ""  # 为空时 /ops/* 返回 404（等同未开启）
+    ops_allowed_ips: str = ""  # 逗号分隔 IP 或 CIDR；空值不限 IP
+    ops_host_snapshot_path: str = ""  # 宿主机定时器原子写入的只读 JSON 快照路径
+    ops_host_snapshot_max_age_seconds: int = Field(default=900, ge=60, le=86400)
     web_enabled: bool = False
     web_parent_origin: str = "http://localhost:5173"
     web_student_origin: str = "http://localhost:5174"

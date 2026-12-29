@@ -14,7 +14,8 @@ from .security import parse_token
 
 PROTECTED = {"/browser/parent/login": 20, "/browser/student/connect": 20,
              "/auth/": 20, "/chat": 30,
-             "/admin/login": 10, "/admin/": 120}
+             "/admin/login": 10, "/admin/": 120,
+             "/ops/": 30}
 
 
 def _hit(db, key: str, limit: int, minute: int) -> bool:

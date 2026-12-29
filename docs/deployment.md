@@ -65,6 +65,10 @@ API/CMS 部署不等于原生 App 发布：旧家长端可继续登录，新家�
 | `PRICING_ADDITIONAL_SEAT_PRICE` | `33` | 首次初始化时的增量孩子名额价格（元）；运行中以 CMS 配置为准 |
 | `PRICING_TRIAL_DAYS` | `30` | 首次初始化时的国内注册试用天数；Google 注册固定 3 天 |
 | `PRICING_POST_TRIAL_DAILY_FREE_COUNT` | `0` | 旧配置兼容字段；实际免费次数按 CMS 中各老师分组配置 |
+| `OPS_REPORT_TOKEN` | 空 | `/ops/check` 与 `/ops/report` 独立只读 Bearer Token；为空时接口返回 404 |
+| `OPS_ALLOWED_IPS` | 空 | `/ops/*` 可选来源 IP/CIDR 白名单（逗号分隔）；留空仅校验 Token |
+| `OPS_HOST_SNAPSHOT_PATH` | 空 | 宿主机采集脚本写入的只读 JSON 快照路径；留空时仅返回进程级降级指标 |
+| `OPS_HOST_SNAPSHOT_MAX_AGE_SECONDS` | `900` | 宿主机快照最大允许滞后秒数，超过则触发 `HOST_SNAPSHOT_STALE` 告警 |
 
 ## 2. 本地开发
 
@@ -494,3 +498,41 @@ Google 家长端已取得 Play 生成的通用 APK，证书与既有官网下载
 后端 920 passed / 3 skipped，学生 Flutter 47 passed，网页类型/78语言/12单元检查通过；准确源码生产构建通过，HTTPS Chromium/WebKit 视频与网关共 4 passed。公网 155 个学生静态文件与构建逐字节一致；真实第三方播放器配合隔离学生接口桩验证暂停和定位 10 秒，不代表生产登录账号或 Android 实机全流程验收。
 
 本机只有 Xcode 27.2，未按项目要求的 Xcode 16 构建 iOS IPA。第三方视频仍受平台可用性、版权与地域限制，画面未逐帧审核。实际产物摘要、生产目录、完整验证及回滚资料由部署方私有保存。
+
+## 运维巡检与宿主机指标采集
+
+- **数据库迁移**：上线前执行 `alembic upgrade head` 升级至 `e2f4a6b8c0d1`（新增 `ops_http_minutes` 分钟级 HTTP 聚合表，自动保留 14 天）。回滚可 `alembic downgrade -1`，不影响业务表。
+- **启用对外只读接口**：在 API 私有环境文件中配置随机强密钥 `OPS_REPORT_TOKEN`（建议 ≥32 字符）、可选 `OPS_ALLOWED_IPS` 以及 `OPS_HOST_SNAPSHOT_PATH=/var/lib/aizhuxue/ops-host-snapshot.json`。未配置 `OPS_REPORT_TOKEN` 时 `/ops/*` 默认返回 `404`。
+- **宿主机采集定时器（不向 API 提权）**：`server/tools/collect_host_ops.py` 仅依赖 Python 标准库，建议由宿主机 `systemd timer` 每 5 分钟执行一次并原子写入只读 JSON（默认权限 `0644`），API 进程仅以 `aizhuxue` 用户只读解析：
+
+```ini
+# /etc/systemd/system/aizhuxue-ops-collect.service
+[Unit]
+Description=Collect host ops snapshot for aizhuxue API
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /srv/ai-zhuxue/releases/<sha>/server/tools/collect_host_ops.py \
+  --output /var/lib/aizhuxue/ops-host-snapshot.json \
+  --services aizhuxue-api,aizhuxue-cms,caddy,postgresql \
+  --timers qiniu-cert-renew.timer \
+  --journal-units aizhuxue-api,aizhuxue-cms \
+  --disk-paths / \
+  --tls-hosts gker.net
+```
+
+```ini
+# /etc/systemd/system/aizhuxue-ops-collect.timer
+[Unit]
+Description=Run aizhuxue host ops collector every 5 minutes
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=5min
+Unit=aizhuxue-ops-collect.service
+
+[Install]
+WantedBy=timers.target
+```
+
+> 说明：如已部署自动定时数据库备份，可追加 `--backup-dir <备份目录> --backup-max-age-hours 26` 启用 `BACKUP_STALE` 告警；未传 `--backup-dir` 时不会产生误报。

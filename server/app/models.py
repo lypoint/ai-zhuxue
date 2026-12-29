@@ -695,3 +695,16 @@ class PerformanceTrace(Base):
     result: Mapped[str] = mapped_column(String(12))
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
     metrics: Mapped[str] = mapped_column(Text)
+
+
+class OpsHttpMinute(Base):
+    """Minute-bucketed HTTP traffic aggregates for ops checks and daily reports."""
+    __tablename__ = "ops_http_minutes"
+    __table_args__ = (Index("ix_ops_http_minutes_ts", "minute_ts"),)
+    minute_ts: Mapped[int] = mapped_column(Integer, primary_key=True)
+    method: Mapped[str] = mapped_column(String(10), primary_key=True)
+    route: Mapped[str] = mapped_column(String(120), primary_key=True)
+    status_class: Mapped[str] = mapped_column(String(8), primary_key=True)
+    count: Mapped[int] = mapped_column(Integer, default=0)
+    latency_sum_ms: Mapped[float] = mapped_column(Float, default=0.0)
+    latency_max_ms: Mapped[float] = mapped_column(Float, default=0.0)

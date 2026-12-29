@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import datetime as dt
 import pathlib
 import re
 
@@ -7,10 +8,18 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
 
-from .api import videos, analytics, admin, auth, bind, chat, parent, learning, payments, store_payments, images, image_admin, browser, waffo_payments
+from .api import videos, analytics, admin, auth, bind, chat, parent, learning, payments, store_payments, images, image_admin, browser, waffo_payments, ops
 from .db import Base, engine
 from .config import settings
+from . import ops_metrics
 from .ratelimit import RateLimitMiddleware
+
+PROCESS_STARTED_AT = dt.datetime.now(dt.timezone.utc)
+BACKGROUND_TASKS: dict[str, asyncio.Task | None] = {
+    "store_reconcile": None,
+    "image_jobs": None,
+    "ops_metrics_flush": None,
+}
 
 
 @contextlib.asynccontextmanager
@@ -25,20 +34,22 @@ async def lifespan(_: FastAPI):
         cfg = Config(str(pathlib.Path(__file__).resolve().parents[1] / "alembic.ini"))
         command.upgrade(cfg, "head")              # 生产启动即迁移到最新
     from .services.store_billing import reconcile_forever
-    task = asyncio.create_task(reconcile_forever()) if settings.env != "test" else None
     from .services.image_jobs import run_forever
-    image_task = asyncio.create_task(run_forever()) if settings.env != "test" else None
+    if settings.env != "test":
+        BACKGROUND_TASKS["store_reconcile"] = asyncio.create_task(reconcile_forever())
+        BACKGROUND_TASKS["image_jobs"] = asyncio.create_task(run_forever())
+        BACKGROUND_TASKS["ops_metrics_flush"] = asyncio.create_task(ops_metrics.flush_forever())
     try:
         yield
     finally:
-        if image_task:
-            image_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await image_task
-        if task:
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
+        for key in ("ops_metrics_flush", "image_jobs", "store_reconcile"):
+            bg = BACKGROUND_TASKS.get(key)
+            if bg:
+                bg.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await bg
+            BACKGROUND_TASKS[key] = None
+        ops_metrics.flush_http_metrics()
 
 
 app = FastAPI(title="ai-zhuxue API", version="0.1.0", lifespan=lifespan)
@@ -57,6 +68,7 @@ from .performance import PerformanceMiddleware
 app.add_middleware(PerformanceMiddleware)
 from .heartbeat_logging import HeartbeatLoggingMiddleware
 app.add_middleware(HeartbeatLoggingMiddleware)
+app.add_middleware(ops_metrics.OpsHttpMetricsMiddleware)
 app.include_router(auth.router)
 app.include_router(bind.router)
 app.include_router(chat.router)
@@ -71,6 +83,7 @@ app.include_router(images.router)
 app.include_router(image_admin.router)
 app.include_router(browser.router)
 app.include_router(analytics.router)
+app.include_router(ops.router)
 
 
 @app.get("/web", response_class=HTMLResponse, include_in_schema=False)
